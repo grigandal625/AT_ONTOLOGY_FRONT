@@ -1,7 +1,7 @@
 # AT_ONTOLOGY_FRONT
 
 Веб-интерфейс базового сервиса `AT-ONTOLOGY`: управление моделями онтологий и
-онтологиями (CRUD всех составляющих), импорт/экспорт YAML и архивов,
+онтологиями (полный CRUD всех составляющих), импорт/экспорт YAML и архивов,
 аутентификация через `AT_USER_NG` (токен).
 
 ## Стек
@@ -14,6 +14,48 @@ Vite + React 19 + TypeScript + Ant Design 6 + Redux Toolkit + React Router.
 - Docker (для сборки/запуска образа)
 - Запущенный backend `AT-ONTOLOGY` (API)
 
+## Страницы и возможности
+
+- `/` → редирект на `/models`.
+- `/models` — список моделей онтологий: поиск, создание, импорт YAML/архива,
+  экспорт, редактирование и удаление (создание/импорт/изменение/удаление —
+  только для суперпользователя; чтение и экспорт доступны всем). После
+  создания/импорта — переход на карточку модели.
+- `/models/:id` — карточка модели: вкладки «Типы данных» (включая ограничения
+  `constraints`), «Типы вершин» (свойства и артефакты), «Типы связей»
+  (свойства, артефакты, допустимые типы источников/целей), экспорт модели.
+  Поля JSON вводятся как JSON-текст, бинарные `default_content`/`content` — в
+  base64; формы поддерживают частичное редактирование. Значения по умолчанию
+  полей соответствуют модели (`mime_type=application/octet-stream`,
+  `initializable=true`, `allows_multiple=true`).
+- `/ontologies` — вкладки «Открытые» / «Личные», поиск, создание, импорт,
+  редактирование, экспорт, удаление. Без токена доступны только открытые
+  онтологии; авторизованный пользователь по умолчанию создаёт личную
+  онтологию, может выбрать открытую. Просмотр личных онтологий требует токена.
+- `/ontologies/:id` — карточка онтологии: вкладки «Вершины» и «Связи» с CRUD,
+  свойствами и артефактами; для открытых онтологий редактирование доступно
+  всем, для личных — только владельцу (кнопки редактирования скрываются для
+  остальных); экспорт доступен по правам чтения.
+- `/token` — служебная страница токена.
+
+Ошибки API (400 — валидация/конфликт/невалидный фильтр, 401/403 — права,
+404 — нет доступа/не найдено, 409 — удаление при ссылках, 503 — `AuthWorker`
+недоступен) показываются пользователю; введённые данные формы сохраняются при
+ошибке отправки.
+
+## Структура `src/`
+
+- `config.ts` — разбор runtime-конфигурации API (`window.env`, dev `VITE_*`).
+- `api/` — HTTP-клиент (`client.ts`), скачивание файлов (`download.ts`),
+  методы API моделей (`models.ts`) и онтологий (`ontologies.ts`).
+- `components/` — переиспользуемые модалки (`ResourceFormModal`, `ImportModal`,
+  `OntologyCreateModal`).
+- `pages/` — `ModelsPage`, `ModelDetailPage`, `OntologiesPage`,
+  `OntologyDetailPage`, `TokenPage`.
+- `redux/` — стор и `meSlice` (данные текущего пользователя).
+- `types/` — TypeScript-типы API и `window.env`.
+- `utils/` — форматирование значений и опций.
+
 ## Переменные окружения (runtime)
 
 Значения передаются контейнеру при запуске и подставляются в `env-config.js`:
@@ -24,6 +66,8 @@ Vite + React 19 + TypeScript + Ant Design 6 + Redux Toolkit + React Router.
 | `API_PROTOCOL` | Схема API (`http`/`https`) |
 | `API_HOST` | Хост API |
 | `API_PORT` | Порт API |
+
+WebSocket и mocking не используются.
 
 ## Разработка и проверка
 
@@ -41,7 +85,7 @@ VITE_API_PORT=8000
 (только runtime `env-config.js`).
 
 ```bash
-npm install
+npm ci           # или npm install
 npm run dev      # локальная разработка Vite
 npm run build    # tsc -b && vite build
 npm run lint     # ESLint
@@ -51,14 +95,17 @@ npm run lint     # ESLint
 
 Служебная страница `/token`:
 
-- `/token?auth_token=<token>` — сохранить токен в `sessionStorage` (удалив старый
-  из `localStorage`);
+- `/token?auth_token=<token>` — сохранить токен в `sessionStorage` и удалить
+  возможный старый токен из `localStorage`;
 - `/token?auth_token=<token>&remember` — сохранить в `sessionStorage` и
-  `localStorage` (при последующем заходе восстанавливается в `sessionStorage`);
+  `localStorage`; при последующем заходе, если `sessionStorage` пуст, токен из
+  `localStorage` восстанавливается в `sessionStorage`;
 - `/token` без `auth_token` — очистить оба хранилища;
-- после обработки — редирект на главную страницу `/`.
+- после любого исхода обработки — редирект на главную страницу `/`.
 
-Все запросы с аутентификацией отправляют `Authorization: Token <token>`.
+Все запросы с аутентификацией отправляют `Authorization: Token <token>`;
+токен не логируется. Страница `/token` также обрабатывает `remember` по
+наличию query-параметра.
 
 ## Docker
 
@@ -73,4 +120,5 @@ docker run --rm -p 5000:5000 \
 ```
 
 Или через `Makefile`: `make build`, `make start`, `make stop`, `make push`
-(использует `.env`).
+(использует `.env`, образ `grigandal625/at-ontology-front:latest`, контейнер
+`at-ontology-front`). Пример `.env` — в `.env.sample`.
