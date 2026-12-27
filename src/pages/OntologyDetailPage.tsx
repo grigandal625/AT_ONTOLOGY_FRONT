@@ -7,6 +7,7 @@ import {
   Card,
   Modal,
   Popconfirm,
+  Select,
   Space,
   Spin,
   Table,
@@ -31,6 +32,7 @@ import {
   deleteRelationship,
   deleteRelationshipArtifact,
   deleteRelationshipProperty,
+  deleteRelationshipsByType,
   deleteVertex,
   deleteVertexArtifact,
   deleteVertexProperty,
@@ -108,6 +110,8 @@ export default function OntologyDetailPage() {
   >([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [bulkRelationshipTypeId, setBulkRelationshipTypeId] = useState<string | undefined>();
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const [entityForm, setEntityForm] = useState<EntityFormState | null>(null);
   const [subModal, setSubModal] = useState<SubModalState | null>(null);
@@ -351,6 +355,21 @@ export default function OntologyDetailPage() {
     }
   };
 
+  const handleBulkDeleteByType = async (typeId: string) => {
+    if (!id) return;
+    setBulkDeleting(true);
+    try {
+      const result = await deleteRelationshipsByType(id, typeId);
+      message.success(`Удалено связей: ${result.deleted}`);
+      setBulkRelationshipTypeId(undefined);
+      await load();
+    } catch (err) {
+      message.error(getErrorMessage(err));
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
   const handleSubDelete = async (kind: SubKind, itemId: string) => {
     try {
       if (kind === "vertexProps") await deleteVertexProperty(itemId);
@@ -385,6 +404,24 @@ export default function OntologyDetailPage() {
   const relationshipTypeNames = nameMap(familyRelationshipTypes);
   const vertexNames = nameMap(vertices);
   const definitionNames = nameMap(subModal?.definitions || []);
+  const relationshipTypeUsage = relationships.reduce<Record<string, number>>((acc, rel) => {
+    acc[rel.type] = (acc[rel.type] || 0) + 1;
+    return acc;
+  }, {});
+  const bulkRelationshipTypeIds = Array.from(
+    new Set([
+      ...familyRelationshipTypes.map((item) => item.id),
+      ...Object.keys(relationshipTypeUsage),
+    ]),
+  ).filter((typeId) => (relationshipTypeUsage[typeId] || 0) > 0);
+  const bulkRelationshipTypeOptions = bulkRelationshipTypeIds.map((typeId) => ({
+    value: typeId,
+    label: `${relationshipTypeNames[typeId] || typeId} (${relationshipTypeUsage[typeId] || 0})`,
+  }));
+  const selectedBulkTypeLabel =
+    bulkRelationshipTypeOptions.find((option) => option.value === bulkRelationshipTypeId)?.label ||
+    bulkRelationshipTypeId ||
+    "";
 
   const vertexColumns: TableProps<Vertex>["columns"] = [
     { title: "Имя", dataIndex: "name", key: "name" },
@@ -611,14 +648,45 @@ export default function OntologyDetailPage() {
                 children: (
                   <>
                     {canWrite ? (
-                      <Button
-                        type="primary"
-                        icon={<PlusOutlined />}
-                        style={{ marginBottom: 12 }}
-                        onClick={() => setEntityForm({ kind: "relationship" })}
-                      >
-                        Добавить связь
-                      </Button>
+                      <Space wrap style={{ marginBottom: 12 }}>
+                        <Button
+                          type="primary"
+                          icon={<PlusOutlined />}
+                          onClick={() => setEntityForm({ kind: "relationship" })}
+                        >
+                          Добавить связь
+                        </Button>
+                        <Select
+                          style={{ minWidth: 260 }}
+                          placeholder="Тип связей"
+                          value={bulkRelationshipTypeId}
+                          onChange={setBulkRelationshipTypeId}
+                          options={bulkRelationshipTypeOptions}
+                          allowClear
+                          disabled={bulkRelationshipTypeOptions.length === 0}
+                        />
+                        <Popconfirm
+                          title={
+                            selectedBulkTypeLabel
+                              ? `Удалить все связи типа «${selectedBulkTypeLabel}»?`
+                              : "Удалить все связи выбранного типа?"
+                          }
+                          description="Действие нельзя отменить."
+                          okText="Удалить"
+                          cancelText="Отмена"
+                          okButtonProps={{ danger: true }}
+                          disabled={!bulkRelationshipTypeId}
+                          onConfirm={() => {
+                            if (bulkRelationshipTypeId) {
+                              void handleBulkDeleteByType(bulkRelationshipTypeId);
+                            }
+                          }}
+                        >
+                          <Button danger loading={bulkDeleting} disabled={!bulkRelationshipTypeId}>
+                            Удалить все связи типа
+                          </Button>
+                        </Popconfirm>
+                      </Space>
                     ) : null}
                     <Table
                       rowKey="id"

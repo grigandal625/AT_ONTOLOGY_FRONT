@@ -90,6 +90,16 @@ export function deleteRelationship(id: string): Promise<void> {
   return apiFetch<void>(`/api/relationships/${id}/`, { method: "DELETE" });
 }
 
+export function deleteRelationshipsByType(
+  ontologyId: string,
+  typeId: string,
+): Promise<{ ontology: string; type: string; deleted: number }> {
+  return apiFetch<{ ontology: string; type: string; deleted: number }>(
+    `/api/relationships/delete-by-type/${query({ ontology: ontologyId, type: typeId })}`,
+    { method: "DELETE" },
+  );
+}
+
 export function listVertexProperties(vertexId: string): Promise<VertexProperty[]> {
   return apiFetch<VertexProperty[]>(`/api/vertex-properties/${query({ vertex: vertexId })}`);
 }
