@@ -22,7 +22,6 @@ import type { RootState } from "../redux/store";
 import { fetchAllPages, fetchPageWithRecovery, getErrorMessage } from "../api/client";
 import { downloadFile } from "../api/download";
 import {
-  collectModelFamily,
   createConstraint,
   createDataType,
   createRelationshipType,
@@ -125,10 +124,6 @@ interface ConstraintFormState {
   editing?: Constraint;
 }
 
-function uniqueById<T extends { id: string }>(items: T[]): T[] {
-  return Array.from(new Map(items.map((item) => [item.id, item])).values());
-}
-
 const SERVER_PAGINATION_OPTIONS = [20, 50, 100, 200];
 
 export default function ModelDetailPage() {
@@ -187,26 +182,35 @@ export default function ModelDetailPage() {
     try {
       const loadedModel = await getModel(id);
       setModel(loadedModel);
-      const modelIds = await collectModelFamily([loadedModel.id]);
-      const perModel = await Promise.all(
-        modelIds.map(async (modelId) => {
-          const [dts, vts, rts] = await Promise.all([
-            fetchAllPages((page) =>
-              listDataTypes({ ontology_model: modelId, page, page_size: 1000 }),
-            ),
-            fetchAllPages((page) =>
-              listVertexTypes({ ontology_model: modelId, page, page_size: 1000 }),
-            ),
-            fetchAllPages((page) =>
-              listRelationshipTypes({ ontology_model: modelId, page, page_size: 1000 }),
-            ),
-          ]);
-          return { modelId, dts, vts, rts };
-        }),
-      );
-      setFamilyDataTypes(uniqueById(perModel.flatMap((entry) => entry.dts)));
-      setFamilyVertexTypes(uniqueById(perModel.flatMap((entry) => entry.vts)));
-      setFamilyRelationshipTypes(uniqueById(perModel.flatMap((entry) => entry.rts)));
+      const [dts, vts, rts] = await Promise.all([
+        fetchAllPages((page) =>
+          listDataTypes({
+            ontology_model: id,
+            include_imports: true,
+            page,
+            page_size: 1000,
+          }),
+        ),
+        fetchAllPages((page) =>
+          listVertexTypes({
+            ontology_model: id,
+            include_imports: true,
+            page,
+            page_size: 1000,
+          }),
+        ),
+        fetchAllPages((page) =>
+          listRelationshipTypes({
+            ontology_model: id,
+            include_imports: true,
+            page,
+            page_size: 1000,
+          }),
+        ),
+      ]);
+      setFamilyDataTypes(dts);
+      setFamilyVertexTypes(vts);
+      setFamilyRelationshipTypes(rts);
     } catch (err) {
       message.error(getErrorMessage(err));
     } finally {

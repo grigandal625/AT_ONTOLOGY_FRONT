@@ -22,7 +22,6 @@ import { useSelector } from "react-redux";
 import type { RootState } from "../redux/store";
 import { fetchAllPages, fetchPageWithRecovery, getErrorMessage } from "../api/client";
 import { downloadFile } from "../api/download";
-import { collectModelFamily } from "../api/models";
 import {
   createRelationship,
   createRelationshipArtifact,
@@ -93,10 +92,6 @@ interface SubFormState {
   editing?: SubItem;
 }
 
-function uniqueById<T extends { id: string }>(items: T[]): T[] {
-  return Array.from(new Map(items.map((item) => [item.id, item])).values());
-}
-
 const SERVER_PAGINATION_OPTIONS = [20, 50, 100, 200];
 
 export default function OntologyDetailPage() {
@@ -154,22 +149,16 @@ export default function OntologyDetailPage() {
     try {
       const loadedOntology = await getOntology(id);
       setOntology(loadedOntology);
-      const modelIds = await collectModelFamily(loadedOntology.imports);
-      const typeLists = await Promise.all(
-        modelIds.map(async (modelId) => {
-          const [vts, rts] = await Promise.all([
-            fetchAllPages((page) =>
-              listVertexTypes({ ontology_model: modelId, page, page_size: 1000 }),
-            ),
-            fetchAllPages((page) =>
-              listRelationshipTypes({ ontology_model: modelId, page, page_size: 1000 }),
-            ),
-          ]);
-          return { vts, rts };
-        }),
-      );
-      setFamilyVertexTypes(uniqueById(typeLists.flatMap((entry) => entry.vts)));
-      setFamilyRelationshipTypes(uniqueById(typeLists.flatMap((entry) => entry.rts)));
+      const [vts, rts] = await Promise.all([
+        fetchAllPages((page) =>
+          listVertexTypes({ ontology: id, page, page_size: 1000 }),
+        ),
+        fetchAllPages((page) =>
+          listRelationshipTypes({ ontology: id, page, page_size: 1000 }),
+        ),
+      ]);
+      setFamilyVertexTypes(vts);
+      setFamilyRelationshipTypes(rts);
     } catch (err) {
       message.error(getErrorMessage(err));
     } finally {

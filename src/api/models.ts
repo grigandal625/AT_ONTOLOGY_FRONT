@@ -64,7 +64,12 @@ export function importModel(file: File): Promise<OntologyModel> {
 }
 
 export function listDataTypes(
-  params: { ontology_model?: string; search?: string } & PageParams = {},
+  params: {
+    ontology_model?: string;
+    ontology?: string;
+    include_imports?: boolean;
+    search?: string;
+  } & PageParams = {},
 ): Promise<Paginated<DataType>> {
   return apiFetch<Paginated<DataType>>(`/api/data-types/${query(params)}`);
 }
@@ -100,7 +105,12 @@ export function deleteConstraint(id: string): Promise<void> {
 }
 
 export function listVertexTypes(
-  params: { ontology_model?: string; search?: string } & PageParams = {},
+  params: {
+    ontology_model?: string;
+    ontology?: string;
+    include_imports?: boolean;
+    search?: string;
+  } & PageParams = {},
 ): Promise<Paginated<VertexType>> {
   return apiFetch<Paginated<VertexType>>(`/api/vertex-types/${query(params)}`);
 }
@@ -118,7 +128,12 @@ export function deleteVertexType(id: string): Promise<void> {
 }
 
 export function listRelationshipTypes(
-  params: { ontology_model?: string } & PageParams = {},
+  params: {
+    ontology_model?: string;
+    ontology?: string;
+    include_imports?: boolean;
+    search?: string;
+  } & PageParams = {},
 ): Promise<Paginated<RelationshipType>> {
   return apiFetch<Paginated<RelationshipType>>(`/api/relationship-types/${query(params)}`);
 }
@@ -266,21 +281,3 @@ export function deleteRelationshipTypeArtifact(id: string): Promise<void> {
 }
 
 
-export async function collectModelFamily(modelIds: string[]): Promise<string[]> {
-  const visited = new Set<string>();
-  const queue = modelIds.filter(Boolean);
-  while (queue.length > 0) {
-    const modelId = queue.shift() as string;
-    if (visited.has(modelId)) continue;
-    visited.add(modelId);
-    try {
-      const model = await getModel(modelId);
-      model.imports.forEach((importId) => {
-        if (!visited.has(importId)) queue.push(importId);
-      });
-    } catch {
-      // ignore missing/inaccessible model reference; API validation will report it
-    }
-  }
-  return Array.from(visited);
-}
