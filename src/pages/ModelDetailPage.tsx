@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router";
 import {
@@ -19,7 +19,7 @@ import type { TableProps } from "antd";
 import { ArrowLeftOutlined, DownloadOutlined, PlusOutlined } from "@ant-design/icons";
 import { useSelector } from "react-redux";
 import type { RootState } from "../redux/store";
-import { getErrorMessage } from "../api/client";
+import { fetchAllPages, fetchPageWithRecovery, getErrorMessage } from "../api/client";
 import { downloadFile } from "../api/download";
 import {
   collectModelFamily,
@@ -63,6 +63,7 @@ import type {
   Constraint,
   DataType,
   OntologyModel,
+  Paginated,
   RelationshipType,
   VertexType,
 } from "../types/api";
@@ -117,7 +118,6 @@ interface SubFormState {
 
 interface ConstraintModalState {
   dataType: DataType;
-  items: Constraint[];
 }
 
 interface ConstraintFormState {
@@ -128,6 +128,8 @@ interface ConstraintFormState {
 function uniqueById<T extends { id: string }>(items: T[]): T[] {
   return Array.from(new Map(items.map((item) => [item.id, item])).values());
 }
+
+const SERVER_PAGINATION_OPTIONS = [20, 50, 100, 200];
 
 export default function ModelDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -140,6 +142,21 @@ export default function ModelDetailPage() {
   const [dataTypes, setDataTypes] = useState<DataType[]>([]);
   const [vertexTypes, setVertexTypes] = useState<VertexType[]>([]);
   const [relationshipTypes, setRelationshipTypes] = useState<RelationshipType[]>([]);
+  const [dtTotal, setDtTotal] = useState(0);
+  const [vtTotal, setVtTotal] = useState(0);
+  const [rtTotal, setRtTotal] = useState(0);
+  const [dtPage, setDtPage] = useState(1);
+  const [vtPage, setVtPage] = useState(1);
+  const [rtPage, setRtPage] = useState(1);
+  const [dtPageSize, setDtPageSize] = useState(50);
+  const [vtPageSize, setVtPageSize] = useState(50);
+  const [rtPageSize, setRtPageSize] = useState(50);
+  const [dtLoading, setDtLoading] = useState(true);
+  const [vtLoading, setVtLoading] = useState(true);
+  const [rtLoading, setRtLoading] = useState(true);
+  const dtRequestRef = useRef(0);
+  const vtRequestRef = useRef(0);
+  const rtRequestRef = useRef(0);
   const [familyDataTypes, setFamilyDataTypes] = useState<DataType[]>([]);
   const [familyVertexTypes, setFamilyVertexTypes] = useState<VertexType[]>([]);
   const [familyRelationshipTypes, setFamilyRelationshipTypes] = useState<RelationshipType[]>([]);
@@ -149,12 +166,22 @@ export default function ModelDetailPage() {
   const [entityForm, setEntityForm] = useState<EntityFormState | null>(null);
   const [subModal, setSubModal] = useState<SubModalState | null>(null);
   const [subItems, setSubItems] = useState<SubItem[]>([]);
+  const [subTotal, setSubTotal] = useState(0);
+  const [subPage, setSubPage] = useState(1);
+  const [subPageSize, setSubPageSize] = useState(50);
   const [subLoading, setSubLoading] = useState(false);
+  const subRequestRef = useRef(0);
   const [subForm, setSubForm] = useState<SubFormState | null>(null);
   const [constraintModal, setConstraintModal] = useState<ConstraintModalState | null>(null);
+  const [constraintItems, setConstraintItems] = useState<Constraint[]>([]);
+  const [constraintTotal, setConstraintTotal] = useState(0);
+  const [constraintPage, setConstraintPage] = useState(1);
+  const [constraintPageSize, setConstraintPageSize] = useState(50);
+  const [constraintLoading, setConstraintLoading] = useState(false);
+  const constraintRequestRef = useRef(0);
   const [constraintForm, setConstraintForm] = useState<ConstraintFormState | null>(null);
 
-  const load = useCallback(async () => {
+  const loadModelAndFamily = useCallback(async () => {
     if (!id) return;
     setLoading(true);
     try {
@@ -164,17 +191,19 @@ export default function ModelDetailPage() {
       const perModel = await Promise.all(
         modelIds.map(async (modelId) => {
           const [dts, vts, rts] = await Promise.all([
-            listDataTypes({ ontology_model: modelId }),
-            listVertexTypes({ ontology_model: modelId }),
-            listRelationshipTypes({ ontology_model: modelId }),
+            fetchAllPages((page) =>
+              listDataTypes({ ontology_model: modelId, page, page_size: 1000 }),
+            ),
+            fetchAllPages((page) =>
+              listVertexTypes({ ontology_model: modelId, page, page_size: 1000 }),
+            ),
+            fetchAllPages((page) =>
+              listRelationshipTypes({ ontology_model: modelId, page, page_size: 1000 }),
+            ),
           ]);
           return { modelId, dts, vts, rts };
         }),
       );
-      const own = perModel.find((entry) => entry.modelId === loadedModel.id);
-      setDataTypes(own?.dts || []);
-      setVertexTypes(own?.vts || []);
-      setRelationshipTypes(own?.rts || []);
       setFamilyDataTypes(uniqueById(perModel.flatMap((entry) => entry.dts)));
       setFamilyVertexTypes(uniqueById(perModel.flatMap((entry) => entry.vts)));
       setFamilyRelationshipTypes(uniqueById(perModel.flatMap((entry) => entry.rts)));
@@ -187,49 +216,219 @@ export default function ModelDetailPage() {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void load();
+      void loadModelAndFamily();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [load]);
+  }, [loadModelAndFamily]);
 
-  const loadConstraints = async (dataType: DataType) => {
-    try {
-      const items = await listConstraints({ data_type: dataType.id });
-      setConstraintModal({ dataType, items });
-    } catch (err) {
-      message.error(getErrorMessage(err));
-    }
+  const loadDataTypes = useCallback(
+    async (pageOverride?: number) => {
+      if (!id) return;
+      const requestId = ++dtRequestRef.current;
+      const currentPage = pageOverride ?? dtPage;
+      setDtLoading(true);
+      try {
+        const { page: resolvedPage, data: response } = await fetchPageWithRecovery(
+          (requestedPage) =>
+            listDataTypes({
+              ontology_model: id,
+              page: requestedPage,
+              page_size: dtPageSize,
+            }),
+          currentPage,
+          dtPageSize,
+        );
+        if (requestId !== dtRequestRef.current) return;
+        if (resolvedPage !== currentPage) setDtPage(resolvedPage);
+        setDataTypes(response.results);
+        setDtTotal(response.count);
+      } catch (err) {
+        if (requestId === dtRequestRef.current) message.error(getErrorMessage(err));
+      } finally {
+        if (requestId === dtRequestRef.current) setDtLoading(false);
+      }
+    },
+    [id, dtPage, dtPageSize, message],
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadDataTypes();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadDataTypes]);
+
+  const loadVertexTypes = useCallback(
+    async (pageOverride?: number) => {
+      if (!id) return;
+      const requestId = ++vtRequestRef.current;
+      const currentPage = pageOverride ?? vtPage;
+      setVtLoading(true);
+      try {
+        const { page: resolvedPage, data: response } = await fetchPageWithRecovery(
+          (requestedPage) =>
+            listVertexTypes({
+              ontology_model: id,
+              page: requestedPage,
+              page_size: vtPageSize,
+            }),
+          currentPage,
+          vtPageSize,
+        );
+        if (requestId !== vtRequestRef.current) return;
+        if (resolvedPage !== currentPage) setVtPage(resolvedPage);
+        setVertexTypes(response.results);
+        setVtTotal(response.count);
+      } catch (err) {
+        if (requestId === vtRequestRef.current) message.error(getErrorMessage(err));
+      } finally {
+        if (requestId === vtRequestRef.current) setVtLoading(false);
+      }
+    },
+    [id, vtPage, vtPageSize, message],
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadVertexTypes();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadVertexTypes]);
+
+  const loadRelationshipTypes = useCallback(
+    async (pageOverride?: number) => {
+      if (!id) return;
+      const requestId = ++rtRequestRef.current;
+      const currentPage = pageOverride ?? rtPage;
+      setRtLoading(true);
+      try {
+        const { page: resolvedPage, data: response } = await fetchPageWithRecovery(
+          (requestedPage) =>
+            listRelationshipTypes({
+              ontology_model: id,
+              page: requestedPage,
+              page_size: rtPageSize,
+            }),
+          currentPage,
+          rtPageSize,
+        );
+        if (requestId !== rtRequestRef.current) return;
+        if (resolvedPage !== currentPage) setRtPage(resolvedPage);
+        setRelationshipTypes(response.results);
+        setRtTotal(response.count);
+      } catch (err) {
+        if (requestId === rtRequestRef.current) message.error(getErrorMessage(err));
+      } finally {
+        if (requestId === rtRequestRef.current) setRtLoading(false);
+      }
+    },
+    [id, rtPage, rtPageSize, message],
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadRelationshipTypes();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadRelationshipTypes]);
+
+  const loadConstraints = useCallback(
+    async (dataType: DataType, page = constraintPage, pageSize = constraintPageSize) => {
+      const requestId = ++constraintRequestRef.current;
+      setConstraintLoading(true);
+      try {
+        const { page: resolvedPage, data: response } = await fetchPageWithRecovery(
+          (requestedPage) =>
+            listConstraints({
+              data_type: dataType.id,
+              page: requestedPage,
+              page_size: pageSize,
+            }),
+          page,
+          pageSize,
+        );
+        if (requestId !== constraintRequestRef.current) return;
+        setConstraintModal({ dataType });
+        setConstraintItems(response.results);
+        setConstraintTotal(response.count);
+        setConstraintPage(resolvedPage);
+        setConstraintPageSize(pageSize);
+      } catch (err) {
+        if (requestId === constraintRequestRef.current) message.error(getErrorMessage(err));
+      } finally {
+        if (requestId === constraintRequestRef.current) setConstraintLoading(false);
+      }
+    },
+    [constraintPage, constraintPageSize, message],
+  );
+
+  const openConstraints = (dataType: DataType) => {
+    setConstraintItems([]);
+    setConstraintTotal(0);
+    setConstraintPage(1);
+    void loadConstraints(dataType, 1, constraintPageSize);
   };
 
-  const loadSub = async (kind: SubKind, parent: VertexType | RelationshipType) => {
+  const fetchSubPage = (
+    kind: SubKind,
+    parent: VertexType | RelationshipType,
+    page: number,
+    pageSize: number,
+  ): Promise<Paginated<SubItem>> => {
+    const params = { page, page_size: pageSize };
+    if (kind === "vertexProps") {
+      return listVertexTypeProperties(parent.id, params) as unknown as Promise<Paginated<SubItem>>;
+    }
+    if (kind === "vertexArtifacts") {
+      return listVertexTypeArtifacts(parent.id, params) as unknown as Promise<Paginated<SubItem>>;
+    }
+    if (kind === "relProps") {
+      return listRelationshipTypeProperties(
+        parent.id,
+        params,
+      ) as unknown as Promise<Paginated<SubItem>>;
+    }
+    return listRelationshipTypeArtifacts(
+      parent.id,
+      params,
+    ) as unknown as Promise<Paginated<SubItem>>;
+  };
+
+  const loadSubPage = async (
+    kind: SubKind,
+    parent: VertexType | RelationshipType,
+    page: number,
+    pageSize: number,
+  ) => {
+    const requestId = ++subRequestRef.current;
     setSubLoading(true);
     try {
-      let items: unknown[];
-      if (kind === "vertexProps") {
-        items = await listVertexTypeProperties(parent.id);
-      } else if (kind === "vertexArtifacts") {
-        items = await listVertexTypeArtifacts(parent.id);
-      } else if (kind === "relProps") {
-        items = await listRelationshipTypeProperties(parent.id);
-      } else {
-        items = await listRelationshipTypeArtifacts(parent.id);
-      }
-      setSubItems(items as SubItem[]);
+      const { page: resolvedPage, data } = await fetchPageWithRecovery(
+        (requestedPage) => fetchSubPage(kind, parent, requestedPage, pageSize),
+        page,
+        pageSize,
+      );
+      if (requestId !== subRequestRef.current) return;
+      if (resolvedPage !== page) setSubPage(resolvedPage);
+      setSubItems(data.results);
+      setSubTotal(data.count);
     } catch (err) {
-      message.error(getErrorMessage(err));
+      if (requestId === subRequestRef.current) message.error(getErrorMessage(err));
     } finally {
-      setSubLoading(false);
+      if (requestId === subRequestRef.current) setSubLoading(false);
     }
   };
 
   const openSub = (kind: SubKind, parent: VertexType | RelationshipType) => {
     setSubModal({ kind, parent });
     setSubItems([]);
-    void loadSub(kind, parent);
+    setSubTotal(0);
+    setSubPage(1);
+    void loadSubPage(kind, parent, 1, subPageSize);
   };
 
-  const reloadSub = async (state: SubModalState) => {
-    await loadSub(state.kind, state.parent);
+  const refreshSub = async (state: SubModalState, page = subPage, pageSize = subPageSize) => {
+    await loadSubPage(state.kind, state.parent, page, pageSize);
   };
 
   const entityFields = (state: EntityFormState): { fields: ResourceField[]; fixed: Record<string, unknown> } => {
@@ -375,8 +574,12 @@ export default function ModelDetailPage() {
         await createRelationshipType(values);
       }
       message.success("Сохранено");
+      const kind = entityForm.kind;
       setEntityForm(null);
-      await load();
+      await loadModelAndFamily();
+      if (kind === "dataType") await loadDataTypes();
+      else if (kind === "vertexType") await loadVertexTypes();
+      else await loadRelationshipTypes();
     } finally {
       setSaving(false);
     }
@@ -403,7 +606,7 @@ export default function ModelDetailPage() {
       }
       message.success("Сохранено");
       setSubForm(null);
-      if (subModal) await reloadSub(subModal);
+      if (subModal) await refreshSub(subModal);
     } finally {
       setSaving(false);
     }
@@ -433,7 +636,10 @@ export default function ModelDetailPage() {
       else if (kind === "vertexType") await deleteVertexType(entityId);
       else await deleteRelationshipType(entityId);
       message.success("Удалено");
-      await load();
+      await loadModelAndFamily();
+      if (kind === "dataType") await loadDataTypes();
+      else if (kind === "vertexType") await loadVertexTypes();
+      else await loadRelationshipTypes();
     } catch (err) {
       message.error(getErrorMessage(err));
     }
@@ -446,7 +652,7 @@ export default function ModelDetailPage() {
       else if (kind === "relProps") await deleteRelationshipTypeProperty(itemId);
       else await deleteRelationshipTypeArtifact(itemId);
       message.success("Удалено");
-      if (subModal) await reloadSub(subModal);
+      if (subModal) await refreshSub(subModal);
     } catch (err) {
       message.error(getErrorMessage(err));
     }
@@ -499,7 +705,7 @@ export default function ModelDetailPage() {
                 <Button type="link" onClick={() => setEntityForm({ kind: "dataType", editing: record })}>
                   Изменить
                 </Button>
-                <Button type="link" onClick={() => void loadConstraints(record)}>
+                <Button type="link" onClick={() => openConstraints(record)}>
                   Ограничения
                 </Button>
                 <Popconfirm
@@ -657,7 +863,7 @@ export default function ModelDetailPage() {
             items={[
               {
                 key: "data-types",
-                label: `Типы данных (${dataTypes.length})`,
+                label: `Типы данных (${dtTotal})`,
                 children: (
                   <>
                     {isSuperuser ? (
@@ -670,13 +876,30 @@ export default function ModelDetailPage() {
                         Добавить тип данных
                       </Button>
                     ) : null}
-                    <Table rowKey="id" dataSource={dataTypes} columns={dataTypeColumns} pagination={false} />
+                    <Table
+                      rowKey="id"
+                      loading={dtLoading}
+                      dataSource={dataTypes}
+                      columns={dataTypeColumns}
+                      pagination={{
+                        current: dtPage,
+                        pageSize: dtPageSize,
+                        total: dtTotal,
+                        showSizeChanger: true,
+                        pageSizeOptions: SERVER_PAGINATION_OPTIONS,
+                        showTotal: (total) => `Всего: ${total}`,
+                      }}
+                      onChange={(pagination) => {
+                        setDtPage(pagination.current ?? 1);
+                        setDtPageSize(pagination.pageSize ?? 50);
+                      }}
+                    />
                   </>
                 ),
               },
               {
                 key: "vertex-types",
-                label: `Типы вершин (${vertexTypes.length})`,
+                label: `Типы вершин (${vtTotal})`,
                 children: (
                   <>
                     {isSuperuser ? (
@@ -689,13 +912,30 @@ export default function ModelDetailPage() {
                         Добавить тип вершины
                       </Button>
                     ) : null}
-                    <Table rowKey="id" dataSource={vertexTypes} columns={vertexTypeColumns} pagination={false} />
+                    <Table
+                      rowKey="id"
+                      loading={vtLoading}
+                      dataSource={vertexTypes}
+                      columns={vertexTypeColumns}
+                      pagination={{
+                        current: vtPage,
+                        pageSize: vtPageSize,
+                        total: vtTotal,
+                        showSizeChanger: true,
+                        pageSizeOptions: SERVER_PAGINATION_OPTIONS,
+                        showTotal: (total) => `Всего: ${total}`,
+                      }}
+                      onChange={(pagination) => {
+                        setVtPage(pagination.current ?? 1);
+                        setVtPageSize(pagination.pageSize ?? 50);
+                      }}
+                    />
                   </>
                 ),
               },
               {
                 key: "relationship-types",
-                label: `Типы связей (${relationshipTypes.length})`,
+                label: `Типы связей (${rtTotal})`,
                 children: (
                   <>
                     {isSuperuser ? (
@@ -710,9 +950,21 @@ export default function ModelDetailPage() {
                     ) : null}
                     <Table
                       rowKey="id"
+                      loading={rtLoading}
                       dataSource={relationshipTypes}
                       columns={relationshipTypeColumns}
-                      pagination={false}
+                      pagination={{
+                        current: rtPage,
+                        pageSize: rtPageSize,
+                        total: rtTotal,
+                        showSizeChanger: true,
+                        pageSizeOptions: SERVER_PAGINATION_OPTIONS,
+                        showTotal: (total) => `Всего: ${total}`,
+                      }}
+                      onChange={(pagination) => {
+                        setRtPage(pagination.current ?? 1);
+                        setRtPageSize(pagination.pageSize ?? 50);
+                      }}
                     />
                   </>
                 ),
@@ -787,9 +1039,22 @@ export default function ModelDetailPage() {
         subItems={subItems}
         subLoading={subLoading}
         isSuperuser={isSuperuser}
+        subPage={subPage}
+        subPageSize={subPageSize}
+        subTotal={subTotal}
         onClose={() => {
+          subRequestRef.current += 1;
           setSubModal(null);
           setSubItems([]);
+          setSubTotal(0);
+          setSubPage(1);
+        }}
+        onTableChange={(pagination) => {
+          const nextPage = pagination.current ?? 1;
+          const nextPageSize = pagination.pageSize ?? 50;
+          setSubPage(nextPage);
+          setSubPageSize(nextPageSize);
+          if (subModal) void refreshSub(subModal, nextPage, nextPageSize);
         }}
         onAdd={(modal) => setSubForm({ kind: modal.kind, parent: modal.parent })}
         onEdit={(modal, item) => setSubForm({ kind: modal.kind, parent: modal.parent, editing: item })}
@@ -798,15 +1063,38 @@ export default function ModelDetailPage() {
 
       <ConstraintModal
         constraintModal={constraintModal}
+        items={constraintItems}
+        total={constraintTotal}
+        page={constraintPage}
+        pageSize={constraintPageSize}
+        loading={constraintLoading}
         isSuperuser={isSuperuser}
-        onClose={() => setConstraintModal(null)}
+        onClose={() => {
+          setConstraintModal(null);
+          setConstraintItems([]);
+          setConstraintTotal(0);
+          setConstraintPage(1);
+        }}
+        onTableChange={(pagination) => {
+          setConstraintPage(pagination.current ?? 1);
+          setConstraintPageSize(pagination.pageSize ?? 50);
+          if (constraintModal) {
+            void loadConstraints(
+              constraintModal.dataType,
+              pagination.current ?? 1,
+              pagination.pageSize ?? 50,
+            );
+          }
+        }}
         onAdd={(dataType) => setConstraintForm({ dataType })}
         onEdit={(dataType, item) => setConstraintForm({ dataType, editing: item })}
         onDelete={async (item) => {
           try {
             await deleteConstraint(item.id);
             message.success("Удалено");
-            if (constraintModal) await loadConstraints(constraintModal.dataType);
+            if (constraintModal) {
+              await loadConstraints(constraintModal.dataType, constraintPage, constraintPageSize);
+            }
           } catch (err) {
             message.error(getErrorMessage(err));
           }
@@ -821,7 +1109,11 @@ function SubModal({
   subItems,
   subLoading,
   isSuperuser,
+  subPage,
+  subPageSize,
+  subTotal,
   onClose,
+  onTableChange,
   onAdd,
   onEdit,
   onDelete,
@@ -830,7 +1122,11 @@ function SubModal({
   subItems: SubItem[];
   subLoading: boolean;
   isSuperuser: boolean;
+  subPage: number;
+  subPageSize: number;
+  subTotal: number;
   onClose: () => void;
+  onTableChange: TableProps<SubItem>["onChange"];
   onAdd: (state: SubModalState) => void;
   onEdit: (state: SubModalState, item: SubItem) => void;
   onDelete: (kind: SubKind, itemId: string) => void;
@@ -893,22 +1189,48 @@ function SubModal({
           Добавить
         </Button>
       ) : null}
-      <Table rowKey="id" loading={subLoading} dataSource={subItems} columns={columns} pagination={false} />
+      <Table
+        rowKey="id"
+        loading={subLoading}
+        dataSource={subItems}
+        columns={columns}
+        pagination={{
+          current: subPage,
+          pageSize: subPageSize,
+          total: subTotal,
+          showSizeChanger: true,
+          pageSizeOptions: SERVER_PAGINATION_OPTIONS,
+          showTotal: (total) => `Всего: ${total}`,
+        }}
+        onChange={onTableChange}
+      />
     </ModalShell>
   );
 }
 
 function ConstraintModal({
   constraintModal,
+  items,
+  total,
+  page,
+  pageSize,
+  loading,
   isSuperuser,
   onClose,
+  onTableChange,
   onAdd,
   onEdit,
   onDelete,
 }: {
   constraintModal: ConstraintModalState | null;
+  items: Constraint[];
+  total: number;
+  page: number;
+  pageSize: number;
+  loading: boolean;
   isSuperuser: boolean;
   onClose: () => void;
+  onTableChange: TableProps<Constraint>["onChange"];
   onAdd: (dataType: DataType) => void;
   onEdit: (dataType: DataType, item: Constraint) => void;
   onDelete: (item: Constraint) => Promise<void>;
@@ -965,9 +1287,18 @@ function ConstraintModal({
       ) : null}
       <Table
         rowKey="id"
-        dataSource={constraintModal?.items || []}
+        loading={loading}
+        dataSource={items}
         columns={columns}
-        pagination={false}
+        pagination={{
+          current: page,
+          pageSize,
+          total,
+          showSizeChanger: true,
+          pageSizeOptions: SERVER_PAGINATION_OPTIONS,
+          showTotal: (value) => `Всего: ${value}`,
+        }}
+        onChange={onTableChange}
       />
     </ModalShell>
   );

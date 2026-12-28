@@ -1,3 +1,15 @@
+export interface Paginated<T> {
+  count: number;
+  next: string | null;
+  previous: string | null;
+  results: T[];
+}
+
+export interface PageParams {
+  page?: number;
+  page_size?: number;
+}
+
 export interface MeInfo {
   id: number | null;
   username: string | null;
@@ -140,6 +152,10 @@ export interface Relationship {
   type: string;
   source: string;
   target: string;
+  source_name?: string;
+  source_label?: string | null;
+  target_name?: string;
+  target_label?: string | null;
   metadata: unknown;
 }
 

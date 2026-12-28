@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   Alert,
@@ -15,7 +15,7 @@ import type { TableProps } from "antd";
 import { DownloadOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons";
 import { useSelector } from "react-redux";
 import type { RootState } from "../redux/store";
-import { getErrorMessage } from "../api/client";
+import { fetchAllPages, fetchPageWithRecovery, getErrorMessage } from "../api/client";
 import { downloadFile } from "../api/download";
 import {
   createModel,
@@ -43,24 +43,62 @@ export default function ModelsPage() {
   const me = useSelector((state: RootState) => state.me.me);
   const isSuperuser = Boolean(me?.is_superuser);
   const [models, setModels] = useState<OntologyModel[]>([]);
+  const [allModels, setAllModels] = useState<OntologyModel[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const requestRef = useRef(0);
   const [createOpen, setCreateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<OntologyModel | null>(null);
   const [saving, setSaving] = useState(false);
   const [importing, setImporting] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(
+    async (pageOverride?: number) => {
+      const requestId = ++requestRef.current;
+      const currentPage = pageOverride ?? page;
+      setLoading(true);
+      try {
+        const { page: resolvedPage, data: response } = await fetchPageWithRecovery(
+          (requestedPage) =>
+            listModels({
+              search: search || undefined,
+              page: requestedPage,
+              page_size: pageSize,
+            }),
+          currentPage,
+          pageSize,
+        );
+        if (requestId !== requestRef.current) return;
+        if (resolvedPage !== currentPage) setPage(resolvedPage);
+        setModels(response.results);
+        setTotal(response.count);
+      } catch (err) {
+        if (requestId === requestRef.current) message.error(getErrorMessage(err));
+      } finally {
+        if (requestId === requestRef.current) setLoading(false);
+      }
+    },
+    [search, page, pageSize, message],
+  );
+
+  const loadAllModels = useCallback(async () => {
     try {
-      setModels(await listModels(search || undefined));
+      setAllModels(await fetchAllPages((pageNumber) => listModels({ page: pageNumber, page_size: 1000 })));
     } catch (err) {
       message.error(getErrorMessage(err));
-    } finally {
-      setLoading(false);
     }
-  }, [search, message]);
+  }, [message]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadAllModels();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadAllModels]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -71,7 +109,7 @@ export default function ModelsPage() {
 
   const createFields: ResourceField[] = CREATE_FIELDS.map((field) =>
     field.name === "imports"
-      ? { ...field, options: namedOptions(models) }
+      ? { ...field, options: namedOptions(allModels) }
       : field,
   );
 
@@ -95,6 +133,7 @@ export default function ModelsPage() {
       message.success("Модель онтологии сохранена");
       setEditingModel(null);
       await load();
+      await loadAllModels();
     } finally {
       setSaving(false);
     }
@@ -119,6 +158,7 @@ export default function ModelsPage() {
       await deleteModel(id);
       message.success("Модель удалена");
       await load();
+      await loadAllModels();
     } catch (err) {
       message.error(getErrorMessage(err));
     }
@@ -132,7 +172,7 @@ export default function ModelsPage() {
     }
   };
 
-  const names = nameMap(models);
+  const names = nameMap(allModels);
   const columns: TableProps<OntologyModel>["columns"] = [
     {
       title: "Модель",
@@ -196,7 +236,10 @@ export default function ModelsPage() {
             <Input.Search
               allowClear
               placeholder="Поиск по моделям"
-              onSearch={(value) => setSearch(value.trim())}
+              onSearch={(value) => {
+                setSearch(value.trim());
+                setPage(1);
+              }}
               style={{ width: 240 }}
             />
             {isSuperuser ? (
@@ -225,7 +268,18 @@ export default function ModelsPage() {
           loading={loading}
           dataSource={models}
           columns={columns}
-          pagination={{ pageSize: 20, hideOnSinglePage: true }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: [20, 50, 100],
+            showTotal: (value: number) => `Всего: ${value}`,
+          }}
+          onChange={(pagination) => {
+            setPage(pagination.current ?? 1);
+            setPageSize(pagination.pageSize ?? 20);
+          }}
         />
       </Card>
 
@@ -242,7 +296,7 @@ export default function ModelsPage() {
         title="Изменить модель онтологии"
         fields={CREATE_FIELDS.map((field) =>
           field.name === "imports"
-            ? { ...field, options: namedOptions(models, editingModel?.id) }
+            ? { ...field, options: namedOptions(allModels, editingModel?.id) }
             : field,
         )}
         initialValues={editingModel as unknown as Record<string, unknown> | null}

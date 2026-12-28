@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { App, Button, Card, Input, Popconfirm, Space, Table, Tabs, Tag, Typography } from "antd";
 import type { TableProps } from "antd";
 import { DownloadOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons";
-import { getAuthToken, getErrorMessage } from "../api/client";
+import { fetchAllPages, fetchPageWithRecovery, getAuthToken, getErrorMessage } from "../api/client";
 import { downloadFile } from "../api/download";
 import { listModels } from "../api/models";
 import {
@@ -31,23 +31,45 @@ export default function OntologiesPage() {
   const [models, setModels] = useState<OntologyModel[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const requestRef = useRef(0);
   const [createOpen, setCreateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [editingOntology, setEditingOntology] = useState<Ontology | null>(null);
   const [saving, setSaving] = useState(false);
   const [importing, setImporting] = useState(false);
 
-  const loadOntologies = useCallback(async () => {
-    setLoading(true);
-    setOntologies([]);
-    try {
-      setOntologies(await listOntologies({ scope: activeTab, search: search || undefined }));
-    } catch (err) {
-      message.error(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [activeTab, search, message]);
+  const loadOntologies = useCallback(
+    async (pageOverride?: number) => {
+      const requestId = ++requestRef.current;
+      const currentPage = pageOverride ?? page;
+      setLoading(true);
+      try {
+        const { page: resolvedPage, data: response } = await fetchPageWithRecovery(
+          (requestedPage) =>
+            listOntologies({
+              scope: activeTab,
+              search: search || undefined,
+              page: requestedPage,
+              page_size: pageSize,
+            }),
+          currentPage,
+          pageSize,
+        );
+        if (requestId !== requestRef.current) return;
+        if (resolvedPage !== currentPage) setPage(resolvedPage);
+        setOntologies(response.results);
+        setTotal(response.count);
+      } catch (err) {
+        if (requestId === requestRef.current) message.error(getErrorMessage(err));
+      } finally {
+        if (requestId === requestRef.current) setLoading(false);
+      }
+    },
+    [activeTab, search, page, pageSize, message],
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -57,7 +79,7 @@ export default function OntologiesPage() {
   }, [loadOntologies]);
 
   useEffect(() => {
-    void listModels()
+    void fetchAllPages((page) => listModels({ page, page_size: 1000 }))
       .then(setModels)
       .catch((err) => message.error(getErrorMessage(err)));
   }, [message]);
@@ -125,6 +147,20 @@ export default function OntologiesPage() {
     }
   };
 
+  const tablePagination: TableProps<Ontology>["pagination"] = {
+    current: page,
+    pageSize,
+    total,
+    showSizeChanger: true,
+    pageSizeOptions: [20, 50, 100],
+    showTotal: (value: number) => `Всего: ${value}`,
+  };
+
+  const handleTableChange: TableProps<Ontology>["onChange"] = (pagination) => {
+    setPage(pagination.current ?? 1);
+    setPageSize(pagination.pageSize ?? 20);
+  };
+
   const columns: TableProps<Ontology>["columns"] = [
     {
       title: "Онтология",
@@ -184,7 +220,10 @@ export default function OntologiesPage() {
             <Input.Search
               allowClear
               placeholder="Поиск по онтологиям"
-              onSearch={(value) => setSearch(value.trim())}
+              onSearch={(value) => {
+                setSearch(value.trim());
+                setPage(1);
+              }}
               style={{ width: 240 }}
             />
             <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>
@@ -198,7 +237,10 @@ export default function OntologiesPage() {
       >
         <Tabs
           activeKey={activeTab}
-          onChange={(key) => setActiveTab(key as OntologyTab)}
+          onChange={(key) => {
+            setActiveTab(key as OntologyTab);
+            setPage(1);
+          }}
           items={[
             {
               key: "public",
@@ -209,7 +251,8 @@ export default function OntologiesPage() {
                   loading={loading}
                   dataSource={activeTab === "public" ? ontologies : []}
                   columns={columns}
-                  pagination={{ pageSize: 20, hideOnSinglePage: true }}
+                  pagination={tablePagination}
+                  onChange={handleTableChange}
                 />
               ),
             },
@@ -227,7 +270,8 @@ export default function OntologiesPage() {
                     loading={loading}
                     dataSource={activeTab === "personal" ? ontologies : []}
                     columns={columns}
-                    pagination={{ pageSize: 20, hideOnSinglePage: true }}
+                    pagination={tablePagination}
+                    onChange={handleTableChange}
                   />
                 ),
             },

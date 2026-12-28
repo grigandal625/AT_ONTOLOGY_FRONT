@@ -4,6 +4,8 @@ import type {
   DataType,
   MeInfo,
   OntologyModel,
+  PageParams,
+  Paginated,
   RelationshipType,
   RelationshipTypeArtifact,
   RelationshipTypeProperty,
@@ -12,10 +14,12 @@ import type {
   VertexTypeProperty,
 } from "../types/api";
 
-function query(params: Record<string, string | undefined>): string {
+function query(params: object): string {
   const search = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => {
-    if (value) search.set(key, value);
+    if (value !== undefined && value !== null && value !== "") {
+      search.set(key, String(value));
+    }
   });
   const text = search.toString();
   return text ? `?${text}` : "";
@@ -25,8 +29,10 @@ export function getMe(): Promise<MeInfo> {
   return apiFetch<MeInfo>("/api/me/");
 }
 
-export function listModels(search?: string): Promise<OntologyModel[]> {
-  return apiFetch<OntologyModel[]>(`/api/ontology-models/${query({ search })}`);
+export function listModels(
+  params: { search?: string } & PageParams = {},
+): Promise<Paginated<OntologyModel>> {
+  return apiFetch<Paginated<OntologyModel>>(`/api/ontology-models/${query(params)}`);
 }
 
 export function getModel(id: string): Promise<OntologyModel> {
@@ -57,8 +63,10 @@ export function importModel(file: File): Promise<OntologyModel> {
   return apiUpload<OntologyModel>("/api/ontology-models/import/", data);
 }
 
-export function listDataTypes(params: { ontology_model?: string; search?: string }): Promise<DataType[]> {
-  return apiFetch<DataType[]>(`/api/data-types/${query(params)}`);
+export function listDataTypes(
+  params: { ontology_model?: string; search?: string } & PageParams = {},
+): Promise<Paginated<DataType>> {
+  return apiFetch<Paginated<DataType>>(`/api/data-types/${query(params)}`);
 }
 
 export function createDataType(data: Record<string, unknown>): Promise<DataType> {
@@ -73,8 +81,10 @@ export function deleteDataType(id: string): Promise<void> {
   return apiFetch<void>(`/api/data-types/${id}/`, { method: "DELETE" });
 }
 
-export function listConstraints(params: { data_type?: string }): Promise<Constraint[]> {
-  return apiFetch<Constraint[]>(`/api/constraints/${query(params)}`);
+export function listConstraints(
+  params: { data_type?: string } & PageParams = {},
+): Promise<Paginated<Constraint>> {
+  return apiFetch<Paginated<Constraint>>(`/api/constraints/${query(params)}`);
 }
 
 export function createConstraint(data: Record<string, unknown>): Promise<Constraint> {
@@ -89,8 +99,10 @@ export function deleteConstraint(id: string): Promise<void> {
   return apiFetch<void>(`/api/constraints/${id}/`, { method: "DELETE" });
 }
 
-export function listVertexTypes(params: { ontology_model?: string; search?: string }): Promise<VertexType[]> {
-  return apiFetch<VertexType[]>(`/api/vertex-types/${query(params)}`);
+export function listVertexTypes(
+  params: { ontology_model?: string; search?: string } & PageParams = {},
+): Promise<Paginated<VertexType>> {
+  return apiFetch<Paginated<VertexType>>(`/api/vertex-types/${query(params)}`);
 }
 
 export function createVertexType(data: Record<string, unknown>): Promise<VertexType> {
@@ -105,8 +117,10 @@ export function deleteVertexType(id: string): Promise<void> {
   return apiFetch<void>(`/api/vertex-types/${id}/`, { method: "DELETE" });
 }
 
-export function listRelationshipTypes(params: { ontology_model?: string }): Promise<RelationshipType[]> {
-  return apiFetch<RelationshipType[]>(`/api/relationship-types/${query(params)}`);
+export function listRelationshipTypes(
+  params: { ontology_model?: string } & PageParams = {},
+): Promise<Paginated<RelationshipType>> {
+  return apiFetch<Paginated<RelationshipType>>(`/api/relationship-types/${query(params)}`);
 }
 
 export function createRelationshipType(data: Record<string, unknown>): Promise<RelationshipType> {
@@ -127,9 +141,12 @@ export function deleteRelationshipType(id: string): Promise<void> {
   return apiFetch<void>(`/api/relationship-types/${id}/`, { method: "DELETE" });
 }
 
-export function listVertexTypeProperties(vertexTypeId: string): Promise<VertexTypeProperty[]> {
-  return apiFetch<VertexTypeProperty[]>(
-    `/api/vertex-type-properties/${query({ vertex_type: vertexTypeId })}`,
+export function listVertexTypeProperties(
+  vertexTypeId: string,
+  params: PageParams = {},
+): Promise<Paginated<VertexTypeProperty>> {
+  return apiFetch<Paginated<VertexTypeProperty>>(
+    `/api/vertex-type-properties/${query({ vertex_type: vertexTypeId, ...params })}`,
   );
 }
 
@@ -154,9 +171,12 @@ export function deleteVertexTypeProperty(id: string): Promise<void> {
   return apiFetch<void>(`/api/vertex-type-properties/${id}/`, { method: "DELETE" });
 }
 
-export function listVertexTypeArtifacts(vertexTypeId: string): Promise<VertexTypeArtifact[]> {
-  return apiFetch<VertexTypeArtifact[]>(
-    `/api/vertex-type-artifacts/${query({ vertex_type: vertexTypeId })}`,
+export function listVertexTypeArtifacts(
+  vertexTypeId: string,
+  params: PageParams = {},
+): Promise<Paginated<VertexTypeArtifact>> {
+  return apiFetch<Paginated<VertexTypeArtifact>>(
+    `/api/vertex-type-artifacts/${query({ vertex_type: vertexTypeId, ...params })}`,
   );
 }
 
@@ -183,9 +203,10 @@ export function deleteVertexTypeArtifact(id: string): Promise<void> {
 
 export function listRelationshipTypeProperties(
   relationshipTypeId: string,
-): Promise<RelationshipTypeProperty[]> {
-  return apiFetch<RelationshipTypeProperty[]>(
-    `/api/relationship-type-properties/${query({ relationship_type: relationshipTypeId })}`,
+  params: PageParams = {},
+): Promise<Paginated<RelationshipTypeProperty>> {
+  return apiFetch<Paginated<RelationshipTypeProperty>>(
+    `/api/relationship-type-properties/${query({ relationship_type: relationshipTypeId, ...params })}`,
   );
 }
 
@@ -214,9 +235,10 @@ export function deleteRelationshipTypeProperty(id: string): Promise<void> {
 
 export function listRelationshipTypeArtifacts(
   relationshipTypeId: string,
-): Promise<RelationshipTypeArtifact[]> {
-  return apiFetch<RelationshipTypeArtifact[]>(
-    `/api/relationship-type-artifacts/${query({ relationship_type: relationshipTypeId })}`,
+  params: PageParams = {},
+): Promise<Paginated<RelationshipTypeArtifact>> {
+  return apiFetch<Paginated<RelationshipTypeArtifact>>(
+    `/api/relationship-type-artifacts/${query({ relationship_type: relationshipTypeId, ...params })}`,
   );
 }
 

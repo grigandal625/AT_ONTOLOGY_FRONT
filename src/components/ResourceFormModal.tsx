@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { App, Form, Input, InputNumber, Modal, Select, Switch } from "antd";
+import RemoteSearchSelect from "./RemoteSearchSelect";
+import type { RemoteSearchOption } from "./RemoteSearchSelect";
 
 export type ResourceFieldType =
   | "text"
@@ -21,6 +23,7 @@ export interface ResourceField {
   allowNull?: boolean;
   help?: string;
   defaultValue?: unknown;
+  remoteSearch?: (search: string) => Promise<RemoteSearchOption[]>;
 }
 
 interface Props {
@@ -173,7 +176,14 @@ export default function ResourceFormModal({
           } else if (field.type === "switch") {
             control = <Switch />;
           } else if (field.type === "select") {
-            control = (
+            control = field.remoteSearch ? (
+              <RemoteSearchSelect
+                remoteSearch={field.remoteSearch}
+                initialOptions={field.options}
+                placeholder={field.placeholder}
+                allowClear={field.allowNull !== false && !field.required}
+              />
+            ) : (
               <Select
                 allowClear={field.allowNull !== false && !field.required}
                 options={field.options || []}

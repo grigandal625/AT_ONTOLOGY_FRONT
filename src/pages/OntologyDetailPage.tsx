@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import {
   Alert,
   App,
   Button,
   Card,
+  Input,
   Modal,
   Popconfirm,
   Select,
@@ -19,7 +20,7 @@ import type { TableProps } from "antd";
 import { ArrowLeftOutlined, DownloadOutlined, PlusOutlined } from "@ant-design/icons";
 import { useSelector } from "react-redux";
 import type { RootState } from "../redux/store";
-import { getErrorMessage } from "../api/client";
+import { fetchAllPages, fetchPageWithRecovery, getErrorMessage } from "../api/client";
 import { downloadFile } from "../api/download";
 import { collectModelFamily } from "../api/models";
 import {
@@ -40,6 +41,7 @@ import {
   listRelationshipArtifacts,
   listRelationshipProperties,
   listRelationships,
+  listRelationshipTypeCounts,
   listVertexArtifacts,
   listVertexProperties,
   listVertices,
@@ -58,9 +60,11 @@ import {
   listVertexTypeProperties,
   listVertexTypes,
 } from "../api/models";
+import RemoteSearchSelect from "../components/RemoteSearchSelect";
+import type { RemoteSearchOption } from "../components/RemoteSearchSelect";
 import ResourceFormModal from "../components/ResourceFormModal";
 import type { ResourceField } from "../components/ResourceFormModal";
-import type { Ontology, Relationship, Vertex } from "../types/api";
+import type { Ontology, Paginated, Relationship, Vertex } from "../types/api";
 import { formatCell, nameMap, namedOptions } from "../utils/format";
 
 type EntityKind = "vertex" | "relationship";
@@ -93,6 +97,8 @@ function uniqueById<T extends { id: string }>(items: T[]): T[] {
   return Array.from(new Map(items.map((item) => [item.id, item])).values());
 }
 
+const SERVER_PAGINATION_OPTIONS = [20, 50, 100, 200];
+
 export default function OntologyDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -100,8 +106,6 @@ export default function OntologyDetailPage() {
   const me = useSelector((state: RootState) => state.me.me);
 
   const [ontology, setOntology] = useState<Ontology | null>(null);
-  const [vertices, setVertices] = useState<Vertex[]>([]);
-  const [relationships, setRelationships] = useState<Relationship[]>([]);
   const [familyVertexTypes, setFamilyVertexTypes] = useState<
     { id: string; name: string; label?: string | null }[]
   >([]);
@@ -110,34 +114,56 @@ export default function OntologyDetailPage() {
   >([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  const [vertices, setVertices] = useState<Vertex[]>([]);
+  const [verticesTotal, setVerticesTotal] = useState(0);
+  const [verticesLoading, setVerticesLoading] = useState(true);
+  const [vertexPage, setVertexPage] = useState(1);
+  const [vertexPageSize, setVertexPageSize] = useState(50);
+  const [vertexSearch, setVertexSearch] = useState("");
+  const [vertexTypeFilter, setVertexTypeFilter] = useState<string | undefined>();
+  const verticesRequestRef = useRef(0);
+
+  const [relationships, setRelationships] = useState<Relationship[]>([]);
+  const [relationshipsTotal, setRelationshipsTotal] = useState(0);
+  const [relationshipsLoading, setRelationshipsLoading] = useState(true);
+  const [relPage, setRelPage] = useState(1);
+  const [relPageSize, setRelPageSize] = useState(50);
+  const [relSearch, setRelSearch] = useState("");
+  const [relTypeFilter, setRelTypeFilter] = useState<string | undefined>();
+  const [relSourceFilter, setRelSourceFilter] = useState<string | undefined>();
+  const [relTargetFilter, setRelTargetFilter] = useState<string | undefined>();
+  const relationshipsRequestRef = useRef(0);
+  const [typeCounts, setTypeCounts] = useState<{ type: string; count: number }[]>([]);
   const [bulkRelationshipTypeId, setBulkRelationshipTypeId] = useState<string | undefined>();
   const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const [entityForm, setEntityForm] = useState<EntityFormState | null>(null);
   const [subModal, setSubModal] = useState<SubModalState | null>(null);
   const [subItems, setSubItems] = useState<SubItem[]>([]);
+  const [subTotal, setSubTotal] = useState(0);
+  const [subPage, setSubPage] = useState(1);
+  const [subPageSize, setSubPageSize] = useState(50);
   const [subLoading, setSubLoading] = useState(false);
+  const subRequestRef = useRef(0);
   const [subForm, setSubForm] = useState<SubFormState | null>(null);
 
-  const load = useCallback(async () => {
+  const loadOntologyAndFamily = useCallback(async () => {
     if (!id) return;
     setLoading(true);
     try {
       const loadedOntology = await getOntology(id);
       setOntology(loadedOntology);
-      const [loadedVertices, loadedRelationships] = await Promise.all([
-        listVertices({ ontology: id }),
-        listRelationships({ ontology: id }),
-      ]);
-      setVertices(loadedVertices);
-      setRelationships(loadedRelationships);
-
       const modelIds = await collectModelFamily(loadedOntology.imports);
       const typeLists = await Promise.all(
         modelIds.map(async (modelId) => {
           const [vts, rts] = await Promise.all([
-            listVertexTypes({ ontology_model: modelId }),
-            listRelationshipTypes({ ontology_model: modelId }),
+            fetchAllPages((page) =>
+              listVertexTypes({ ontology_model: modelId, page, page_size: 1000 }),
+            ),
+            fetchAllPages((page) =>
+              listRelationshipTypes({ ontology_model: modelId, page, page_size: 1000 }),
+            ),
           ]);
           return { vts, rts };
         }),
@@ -153,28 +179,142 @@ export default function OntologyDetailPage() {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void load();
+      void loadOntologyAndFamily();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [load]);
+  }, [loadOntologyAndFamily]);
+
+  const loadVertices = useCallback(
+    async (pageOverride?: number) => {
+      if (!id) return;
+      const requestId = ++verticesRequestRef.current;
+      const page = pageOverride ?? vertexPage;
+      setVerticesLoading(true);
+      try {
+        const { page: resolvedPage, data: response } = await fetchPageWithRecovery(
+          (requestedPage) =>
+            listVertices({
+              ontology: id,
+              type: vertexTypeFilter,
+              search: vertexSearch || undefined,
+              page: requestedPage,
+              page_size: vertexPageSize,
+            }),
+          page,
+          vertexPageSize,
+        );
+        if (requestId !== verticesRequestRef.current) return;
+        if (resolvedPage !== page) setVertexPage(resolvedPage);
+        setVertices(response.results);
+        setVerticesTotal(response.count);
+      } catch (err) {
+        if (requestId === verticesRequestRef.current) {
+          message.error(getErrorMessage(err));
+        }
+      } finally {
+        if (requestId === verticesRequestRef.current) setVerticesLoading(false);
+      }
+    },
+    [id, vertexPage, vertexPageSize, vertexSearch, vertexTypeFilter, message],
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadVertices();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadVertices]);
+
+  const loadRelationships = useCallback(
+    async (pageOverride?: number) => {
+      if (!id) return;
+      const requestId = ++relationshipsRequestRef.current;
+      const page = pageOverride ?? relPage;
+      setRelationshipsLoading(true);
+      try {
+        const { page: resolvedPage, data: response } = await fetchPageWithRecovery(
+          (requestedPage) =>
+            listRelationships({
+              ontology: id,
+              type: relTypeFilter,
+              source: relSourceFilter,
+              target: relTargetFilter,
+              search: relSearch || undefined,
+              page: requestedPage,
+              page_size: relPageSize,
+            }),
+          page,
+          relPageSize,
+        );
+        if (requestId !== relationshipsRequestRef.current) return;
+        if (resolvedPage !== page) setRelPage(resolvedPage);
+        setRelationships(response.results);
+        setRelationshipsTotal(response.count);
+      } catch (err) {
+        if (requestId === relationshipsRequestRef.current) {
+          message.error(getErrorMessage(err));
+        }
+      } finally {
+        if (requestId === relationshipsRequestRef.current) setRelationshipsLoading(false);
+      }
+    },
+    [
+      id,
+      relPage,
+      relPageSize,
+      relSearch,
+      relTypeFilter,
+      relSourceFilter,
+      relTargetFilter,
+      message,
+    ],
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadRelationships();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadRelationships]);
+
+  const loadTypeCounts = useCallback(async () => {
+    if (!id) return;
+    try {
+      setTypeCounts(await listRelationshipTypeCounts(id));
+    } catch (err) {
+      message.error(getErrorMessage(err));
+    }
+  }, [id, message]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadTypeCounts();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadTypeCounts]);
 
   const canWrite = Boolean(
     ontology &&
       (ontology.user_id === null || (me?.id !== null && me?.id === ontology.user_id)),
   );
 
-  const fetchSubItems = async (kind: SubKind, parent: Vertex | Relationship): Promise<SubItem[]> => {
-    let items: unknown[];
+  const fetchSubItems = (
+    kind: SubKind,
+    parent: Vertex | Relationship,
+    page: number,
+    pageSize: number,
+  ): Promise<Paginated<SubItem>> => {
+    const params = { page, page_size: pageSize };
     if (kind === "vertexProps") {
-      items = await listVertexProperties(parent.id);
-    } else if (kind === "vertexArtifacts") {
-      items = await listVertexArtifacts(parent.id);
-    } else if (kind === "relProps") {
-      items = await listRelationshipProperties(parent.id);
-    } else {
-      items = await listRelationshipArtifacts(parent.id);
+      return listVertexProperties(parent.id, params) as unknown as Promise<Paginated<SubItem>>;
     }
-    return items as SubItem[];
+    if (kind === "vertexArtifacts") {
+      return listVertexArtifacts(parent.id, params) as unknown as Promise<Paginated<SubItem>>;
+    }
+    if (kind === "relProps") {
+      return listRelationshipProperties(parent.id, params) as unknown as Promise<Paginated<SubItem>>;
+    }
+    return listRelationshipArtifacts(parent.id, params) as unknown as Promise<Paginated<SubItem>>;
   };
 
   const fetchSubDefinitions = async (
@@ -183,41 +323,96 @@ export default function OntologyDetailPage() {
   ): Promise<SubItem[]> => {
     let items: unknown[];
     if (kind === "vertexProps") {
-      items = await listVertexTypeProperties(parent.type);
+      items = await fetchAllPages((page) =>
+        listVertexTypeProperties(parent.type, { page, page_size: 1000 }),
+      );
     } else if (kind === "vertexArtifacts") {
-      items = await listVertexTypeArtifacts(parent.type);
+      items = await fetchAllPages((page) =>
+        listVertexTypeArtifacts(parent.type, { page, page_size: 1000 }),
+      );
     } else if (kind === "relProps") {
-      items = await listRelationshipTypeProperties(parent.type);
+      items = await fetchAllPages((page) =>
+        listRelationshipTypeProperties(parent.type, { page, page_size: 1000 }),
+      );
     } else {
-      items = await listRelationshipTypeArtifacts(parent.type);
+      items = await fetchAllPages((page) =>
+        listRelationshipTypeArtifacts(parent.type, { page, page_size: 1000 }),
+      );
     }
     return items as SubItem[];
   };
 
-  const refreshSub = async (modal: SubModalState) => {
+  const loadSubPage = async (
+    kind: SubKind,
+    parent: Vertex | Relationship,
+    page: number,
+    pageSize: number,
+  ) => {
+    const requestId = ++subRequestRef.current;
+    setSubLoading(true);
     try {
-      setSubItems(await fetchSubItems(modal.kind, modal.parent));
+      const { page: resolvedPage, data } = await fetchPageWithRecovery(
+        (requestedPage) => fetchSubItems(kind, parent, requestedPage, pageSize),
+        page,
+        pageSize,
+      );
+      if (requestId !== subRequestRef.current) return;
+      if (resolvedPage !== page) setSubPage(resolvedPage);
+      setSubItems(data.results);
+      setSubTotal(data.count);
     } catch (err) {
-      message.error(getErrorMessage(err));
+      if (requestId === subRequestRef.current) message.error(getErrorMessage(err));
+    } finally {
+      if (requestId === subRequestRef.current) setSubLoading(false);
     }
   };
 
+  const refreshSub = async (
+    modal: SubModalState,
+    page = subPage,
+    pageSize = subPageSize,
+  ) => {
+    await loadSubPage(modal.kind, modal.parent, page, pageSize);
+  };
+
   const openSub = async (kind: SubKind, parent: Vertex | Relationship) => {
+    const requestId = ++subRequestRef.current;
     setSubModal({ kind, parent, definitions: [] });
     setSubItems([]);
+    setSubTotal(0);
+    setSubPage(1);
     setSubLoading(true);
     try {
-      const [definitions, items] = await Promise.all([
+      const [definitions, pageData] = await Promise.all([
         fetchSubDefinitions(kind, parent),
-        fetchSubItems(kind, parent),
+        fetchPageWithRecovery(
+          (requestedPage) => fetchSubItems(kind, parent, requestedPage, subPageSize),
+          1,
+          subPageSize,
+        ),
       ]);
+      if (requestId !== subRequestRef.current) return;
       setSubModal({ kind, parent, definitions });
-      setSubItems(items);
+      setSubItems(pageData.data.results);
+      setSubTotal(pageData.data.count);
     } catch (err) {
-      message.error(getErrorMessage(err));
+      if (requestId === subRequestRef.current) message.error(getErrorMessage(err));
     } finally {
-      setSubLoading(false);
+      if (requestId === subRequestRef.current) setSubLoading(false);
     }
+  };
+
+  const remoteVertexSearch = async (search: string): Promise<RemoteSearchOption[]> => {
+    if (!id) return [];
+    const response = await listVertices({
+      ontology: id,
+      search: search || undefined,
+      page_size: 20,
+    });
+    return response.results.map((vertex) => ({
+      value: vertex.id,
+      label: vertex.label || vertex.name,
+    }));
   };
 
   const entityFields = (state: EntityFormState): { fields: ResourceField[]; fixed: Record<string, unknown> } => {
@@ -240,10 +435,23 @@ export default function OntologyDetailPage() {
         ],
       };
     }
-    const vertexOptions = vertices.map((vertex) => ({
-      value: vertex.id,
-      label: vertex.label || vertex.name,
-    }));
+    const editing = state.editing as Relationship | undefined;
+    const sourceOption: RemoteSearchOption[] = editing
+      ? [
+          {
+            value: editing.source,
+            label: editing.source_label || editing.source_name || editing.source,
+          },
+        ]
+      : [];
+    const targetOption: RemoteSearchOption[] = editing
+      ? [
+          {
+            value: editing.target,
+            label: editing.target_label || editing.target_name || editing.target,
+          },
+        ]
+      : [];
     return {
       fixed,
       fields: [
@@ -257,8 +465,24 @@ export default function OntologyDetailPage() {
           required: true,
           options: namedOptions(familyRelationshipTypes),
         },
-        { name: "source", label: "Источник", type: "select", required: true, options: vertexOptions },
-        { name: "target", label: "Цель", type: "select", required: true, options: vertexOptions },
+        {
+          name: "source",
+          label: "Источник",
+          type: "select",
+          required: true,
+          options: sourceOption,
+          remoteSearch: remoteVertexSearch,
+          placeholder: "Начните вводить имя вершины",
+        },
+        {
+          name: "target",
+          label: "Цель",
+          type: "select",
+          required: true,
+          options: targetOption,
+          remoteSearch: remoteVertexSearch,
+          placeholder: "Начните вводить имя вершины",
+        },
         { name: "metadata", label: "Метаданные (JSON)", type: "json" },
       ],
     };
@@ -311,7 +535,12 @@ export default function OntologyDetailPage() {
       }
       message.success("Сохранено");
       setEntityForm(null);
-      await load();
+      if (entityForm.kind === "vertex") {
+        await loadVertices();
+      } else {
+        await loadRelationships();
+        await loadTypeCounts();
+      }
     } finally {
       setSaving(false);
     }
@@ -349,7 +578,12 @@ export default function OntologyDetailPage() {
       if (kind === "vertex") await deleteVertex(entityId);
       else await deleteRelationship(entityId);
       message.success("Удалено");
-      await load();
+      if (kind === "vertex") {
+        await loadVertices();
+      } else {
+        await loadRelationships();
+        await loadTypeCounts();
+      }
     } catch (err) {
       message.error(getErrorMessage(err));
     }
@@ -362,7 +596,8 @@ export default function OntologyDetailPage() {
       const result = await deleteRelationshipsByType(id, typeId);
       message.success(`Удалено связей: ${result.deleted}`);
       setBulkRelationshipTypeId(undefined);
-      await load();
+      await loadRelationships();
+      await loadTypeCounts();
     } catch (err) {
       message.error(getErrorMessage(err));
     } finally {
@@ -402,21 +637,10 @@ export default function OntologyDetailPage() {
 
   const vertexTypeNames = nameMap(familyVertexTypes);
   const relationshipTypeNames = nameMap(familyRelationshipTypes);
-  const vertexNames = nameMap(vertices);
   const definitionNames = nameMap(subModal?.definitions || []);
-  const relationshipTypeUsage = relationships.reduce<Record<string, number>>((acc, rel) => {
-    acc[rel.type] = (acc[rel.type] || 0) + 1;
-    return acc;
-  }, {});
-  const bulkRelationshipTypeIds = Array.from(
-    new Set([
-      ...familyRelationshipTypes.map((item) => item.id),
-      ...Object.keys(relationshipTypeUsage),
-    ]),
-  ).filter((typeId) => (relationshipTypeUsage[typeId] || 0) > 0);
-  const bulkRelationshipTypeOptions = bulkRelationshipTypeIds.map((typeId) => ({
-    value: typeId,
-    label: `${relationshipTypeNames[typeId] || typeId} (${relationshipTypeUsage[typeId] || 0})`,
+  const bulkRelationshipTypeOptions = typeCounts.map(({ type, count }) => ({
+    value: type,
+    label: `${relationshipTypeNames[type] || type} (${count})`,
   }));
   const selectedBulkTypeLabel =
     bulkRelationshipTypeOptions.find((option) => option.value === bulkRelationshipTypeId)?.label ||
@@ -481,13 +705,15 @@ export default function OntologyDetailPage() {
       title: "Источник",
       dataIndex: "source",
       key: "source",
-      render: (v: string) => vertexNames[v] || v,
+      render: (v: string, record: Relationship) =>
+        record.source_label || record.source_name || v,
     },
     {
       title: "Цель",
       dataIndex: "target",
       key: "target",
-      render: (v: string) => vertexNames[v] || v,
+      render: (v: string, record: Relationship) =>
+        record.target_label || record.target_name || v,
     },
     ...(canWrite
       ? [
@@ -625,30 +851,68 @@ export default function OntologyDetailPage() {
             items={[
               {
                 key: "vertices",
-                label: `Вершины (${vertices.length})`,
+                label: `Вершины (${verticesTotal})`,
                 children: (
                   <>
-                    {canWrite ? (
-                      <Button
-                        type="primary"
-                        icon={<PlusOutlined />}
-                        style={{ marginBottom: 12 }}
-                        onClick={() => setEntityForm({ kind: "vertex" })}
-                      >
-                        Добавить вершину
-                      </Button>
-                    ) : null}
-                    <Table rowKey="id" dataSource={vertices} columns={vertexColumns} pagination={false} />
+                    <Space wrap style={{ marginBottom: 12 }}>
+                      {canWrite ? (
+                        <Button
+                          type="primary"
+                          icon={<PlusOutlined />}
+                          onClick={() => setEntityForm({ kind: "vertex" })}
+                        >
+                          Добавить вершину
+                        </Button>
+                      ) : null}
+                      <Input.Search
+                        allowClear
+                        placeholder="Поиск по вершинам"
+                        style={{ width: 260 }}
+                        onSearch={(value) => {
+                          setVertexSearch(value.trim());
+                          setVertexPage(1);
+                        }}
+                      />
+                      <Select
+                        style={{ minWidth: 220 }}
+                        placeholder="Тип вершины"
+                        value={vertexTypeFilter}
+                        onChange={(value) => {
+                          setVertexTypeFilter(value);
+                          setVertexPage(1);
+                        }}
+                        options={namedOptions(familyVertexTypes)}
+                        allowClear
+                      />
+                    </Space>
+                    <Table
+                      rowKey="id"
+                      loading={verticesLoading}
+                      dataSource={vertices}
+                      columns={vertexColumns}
+                      pagination={{
+                        current: vertexPage,
+                        pageSize: vertexPageSize,
+                        total: verticesTotal,
+                        showSizeChanger: true,
+                        pageSizeOptions: SERVER_PAGINATION_OPTIONS,
+                        showTotal: (total) => `Всего: ${total}`,
+                      }}
+                      onChange={(pagination) => {
+                        setVertexPage(pagination.current ?? 1);
+                        setVertexPageSize(pagination.pageSize ?? 50);
+                      }}
+                    />
                   </>
                 ),
               },
               {
                 key: "relationships",
-                label: `Связи (${relationships.length})`,
+                label: `Связи (${relationshipsTotal})`,
                 children: (
                   <>
-                    {canWrite ? (
-                      <Space wrap style={{ marginBottom: 12 }}>
+                    <Space wrap style={{ marginBottom: 12 }}>
+                      {canWrite ? (
                         <Button
                           type="primary"
                           icon={<PlusOutlined />}
@@ -656,6 +920,54 @@ export default function OntologyDetailPage() {
                         >
                           Добавить связь
                         </Button>
+                      ) : null}
+                      <Input.Search
+                        allowClear
+                        placeholder="Поиск по связям"
+                        style={{ width: 260 }}
+                        onSearch={(value) => {
+                          setRelSearch(value.trim());
+                          setRelPage(1);
+                        }}
+                      />
+                      <Select
+                        style={{ minWidth: 220 }}
+                        placeholder="Тип связи"
+                        value={relTypeFilter}
+                        onChange={(value) => {
+                          setRelTypeFilter(value);
+                          setRelPage(1);
+                        }}
+                        options={namedOptions(familyRelationshipTypes)}
+                        allowClear
+                      />
+                      <div style={{ width: 220 }}>
+                        <RemoteSearchSelect
+                          remoteSearch={remoteVertexSearch}
+                          value={relSourceFilter}
+                          onChange={(value) => {
+                            setRelSourceFilter(value);
+                            setRelPage(1);
+                          }}
+                          placeholder="Источник"
+                          allowClear
+                        />
+                      </div>
+                      <div style={{ width: 220 }}>
+                        <RemoteSearchSelect
+                          remoteSearch={remoteVertexSearch}
+                          value={relTargetFilter}
+                          onChange={(value) => {
+                            setRelTargetFilter(value);
+                            setRelPage(1);
+                          }}
+                          placeholder="Цель"
+                          allowClear
+                        />
+                      </div>
+                    </Space>
+                    {canWrite ? (
+                      <Space wrap style={{ marginBottom: 12 }}>
                         <Select
                           style={{ minWidth: 260 }}
                           placeholder="Тип связей"
@@ -690,9 +1002,21 @@ export default function OntologyDetailPage() {
                     ) : null}
                     <Table
                       rowKey="id"
+                      loading={relationshipsLoading}
                       dataSource={relationships}
                       columns={relationshipColumns}
-                      pagination={false}
+                      pagination={{
+                        current: relPage,
+                        pageSize: relPageSize,
+                        total: relationshipsTotal,
+                        showSizeChanger: true,
+                        pageSizeOptions: SERVER_PAGINATION_OPTIONS,
+                        showTotal: (total) => `Всего: ${total}`,
+                      }}
+                      onChange={(pagination) => {
+                        setRelPage(pagination.current ?? 1);
+                        setRelPageSize(pagination.pageSize ?? 50);
+                      }}
                     />
                   </>
                 ),
@@ -746,8 +1070,11 @@ export default function OntologyDetailPage() {
         footer={null}
         width={900}
         onCancel={() => {
+          subRequestRef.current += 1;
           setSubModal(null);
           setSubItems([]);
+          setSubTotal(0);
+          setSubPage(1);
         }}
       >
         {canWrite && subModal ? (
@@ -765,7 +1092,21 @@ export default function OntologyDetailPage() {
           loading={subLoading}
           dataSource={subItems}
           columns={subColumns}
-          pagination={false}
+          pagination={{
+            current: subPage,
+            pageSize: subPageSize,
+            total: subTotal,
+            showSizeChanger: true,
+            pageSizeOptions: SERVER_PAGINATION_OPTIONS,
+            showTotal: (total) => `Всего: ${total}`,
+          }}
+          onChange={(pagination) => {
+            const nextPage = pagination.current ?? 1;
+            const nextPageSize = pagination.pageSize ?? 50;
+            setSubPage(nextPage);
+            setSubPageSize(nextPageSize);
+            if (subModal) void refreshSub(subModal, nextPage, nextPageSize);
+          }}
         />
       </Modal>
     </div>

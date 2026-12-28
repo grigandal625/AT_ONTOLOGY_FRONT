@@ -1,4 +1,5 @@
 import { API_URL } from "../config";
+import type { Paginated } from "../types/api";
 
 export class ApiError extends Error {
   status: number;
@@ -147,4 +148,47 @@ export async function apiUpload<T>(path: string, formData: FormData): Promise<T>
     throw new ApiError(response.status, extractError(data, response.status));
   }
   return data as T;
+}
+
+export async function fetchAllPages<T>(
+  fetchPage: (page: number) => Promise<Paginated<T>>,
+): Promise<T[]> {
+  const all: T[] = [];
+  let page = 1;
+  while (true) {
+    const response = await fetchPage(page);
+    all.push(...response.results);
+    if (response.results.length === 0 || !response.next || all.length >= response.count) {
+      break;
+    }
+    page += 1;
+  }
+  return all;
+}
+
+export async function fetchPageWithRecovery<T>(
+  fetchPage: (page: number) => Promise<Paginated<T>>,
+  page: number,
+  pageSize: number,
+): Promise<{ page: number; data: Paginated<T> }> {
+  try {
+    return { page, data: await fetchPage(page) };
+  } catch (error) {
+    if (page <= 1 || !(error instanceof ApiError) || error.status !== 404) {
+      throw error;
+    }
+    const first = await fetchPage(1);
+    const lastPage = Math.max(1, Math.ceil(first.count / pageSize));
+    if (lastPage <= 1) {
+      return { page: 1, data: first };
+    }
+    try {
+      return { page: lastPage, data: await fetchPage(lastPage) };
+    } catch (retryError) {
+      if (retryError instanceof ApiError && retryError.status === 404) {
+        return { page: 1, data: first };
+      }
+      throw retryError;
+    }
+  }
 }
