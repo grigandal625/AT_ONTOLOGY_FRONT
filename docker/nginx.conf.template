@@ -1,9 +1,18 @@
 server {
     listen ${PORT};
 
+    root /usr/share/nginx/html/;
+    include /etc/nginx/mime.types;
+
+    location = /index.html {
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+    }
+
+    location = /env-config.js {
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+    }
+
     location / {
-        root /usr/share/nginx/html/;
-        include /etc/nginx/mime.types;
         try_files $uri $uri/ /index.html;
     }
 }
